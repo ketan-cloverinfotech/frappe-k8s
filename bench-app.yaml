@@ -1,0 +1,235 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: frappe
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: frappe-secrets
+  namespace: frappe
+type: Opaque
+stringData:
+  # MariaDB root + default DB/user for site creation
+  MARIADB_ROOT_PASSWORD: admin
+  MARIADB_DATABASE: jio
+  MARIADB_USER: jio
+  MARIADB_PASSWORD: jio
+
+  # Frappe / site admin (same as you used earlier)
+  ADMIN_PASSWORD: admin
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frappe-config
+  namespace: frappe
+data:
+  DB_HOST: mariadb
+  DB_PORT: "3306"
+  SITE_NAME: jio
+  FRAPPE_ENV: production
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mariadb-pvc
+  namespace: frappe
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  # change this to your cluster's StorageClass (or remove to use default)
+  storageClassName: standard
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mariadb
+  namespace: frappe
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mariadb
+  template:
+    metadata:
+      labels:
+        app: mariadb
+    spec:
+      containers:
+        - name: mariadb
+          image: mariadb:10.6
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: MARIADB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: frappe-secrets
+                  key: MARIADB_ROOT_PASSWORD
+            - name: MARIADB_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: frappe-secrets
+                  key: MARIADB_DATABASE
+            - name: MARIADB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: frappe-secrets
+                  key: MARIADB_USER
+            - name: MARIADB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: frappe-secrets
+                  key: MARIADB_PASSWORD
+          ports:
+            - containerPort: 3306
+              name: mysql
+          volumeMounts:
+            - name: mariadb-data
+              mountPath: /var/lib/mysql
+      volumes:
+        - name: mariadb-data
+          persistentVolumeClaim:
+            claimName: mariadb-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mariadb
+  namespace: frappe
+spec:
+  selector:
+    app: mariadb
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: frappe
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 6379
+              name: redis
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: frappe
+spec:
+  selector:
+    app: redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frappe-all
+  namespace: frappe
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: frappe-all
+  template:
+    metadata:
+      labels:
+        app: frappe-all
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+      containers:
+        - name: frappe-all
+          image: ghcr.io/clover-jio/frappe-all:v3
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DB_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: frappe-config
+                  key: DB_HOST
+            - name: DB_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: frappe-config
+                  key: DB_PORT
+            - name: SITE_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: frappe-config
+                  key: SITE_NAME
+            - name: FRAPPE_ENV
+              valueFrom:
+                configMapKeyRef:
+                  name: frappe-config
+                  key: FRAPPE_ENV
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: frappe-secrets
+                  key: ADMIN_PASSWORD
+            # Redis services (Kubernetes service name: redis)
+            - name: REDIS_CACHE
+              value: redis:6379
+            - name: REDIS_QUEUE
+              value: redis:6379
+            - name: REDIS_SOCKETIO
+              value: redis:6379
+          ports:
+            - containerPort: 8000
+              name: http
+          volumeMounts:
+            # Mount common_site_config.json from ConfigMap
+            - name: common-site-config
+              mountPath: /home/frappe/frappe-bench/sites/common_site_config.json
+              subPath: common_site_config.json
+            # If you want persistent sites/logs, uncomment below and create PVC
+            # - name: sites
+            #   mountPath: /home/frappe/frappe-bench/sites
+      volumes:
+        - name: common-site-config
+          configMap:
+            name: frappe-common-site-config
+        # - name: sites
+        #   persistentVolumeClaim:
+        #     claimName: frappe-sites-pvc
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frappe-all
+  namespace: frappe
+spec:
+  selector:
+    app: frappe-all
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+  type: NodePort
+  # Optionally fix NodePort:
+  # nodePort: 30080

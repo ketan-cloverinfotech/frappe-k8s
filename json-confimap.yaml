@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frappe-common-site-config
+  namespace: frappe        # change if using another namespace
+data:
+  common_site_config.json: |
+    {
+      "db_host": "mariadb",
+      "default_site": "jio",
+      "dns_multitenant": false,
+      "redis_cache": "redis://redis:6379",
+      "redis_queue": "redis://redis:6379",
+      "redis_socketio": "redis://redis:6379",
+      "socketio_port": 9000
+    }
